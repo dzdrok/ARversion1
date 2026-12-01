@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo AR Viewer</title>
+<script>
+  // Show any script error on the page (handy on a phone without devtools)
+  window.addEventListener('error', e => {
+    const s = document.getElementById('status');
+    if (s) s.textContent = 'Script error: ' + (e.message || e.target?.src || 'unknown');
+  }, true);
+  setTimeout(() => {
+    const s = document.getElementById('status');
+    if (s && s.textContent === 'Loading…') s.textContent = 'Libraries did not load. Check internet / open the site via HTTPS.';
+  }, 10000);
+</script>
+<!-- importmap MUST come before any module script, otherwise the browser ignores it -->
+<script type="importmap">
+{ "imports": {
+  "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
+<style>
+  :root { --bg:#0f1115; --panel:#1a1d24; --ink:#f2f4f7; --muted:#9aa3b2; --accent:#3d8bff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:20px 16px 48px; }
+  h1 { font-size:28px; margin:8px 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 20px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; }
+  button, label.btn {
+    flex:1 1 160px; min-height:48px; border:0; border-radius:12px; padding:12px 16px;
+    font:600 16px system-ui, sans-serif; color:#fff; background:var(--accent); cursor:pointer; text-align:center;
+  }
+  button.secondary, label.btn.secondary { background:#2a2f3a; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  input[type=file] { display:none; }
+  .card { background:var(--panel); border-radius:16px; padding:16px; margin-top:16px; }
+  model-viewer { width:100%; height:360px; background:#22262f; border-radius:12px; --poster-color:transparent; }
+  .ctrl { display:grid; grid-template-columns:110px 1fr 60px; align-items:center; gap:10px; margin-top:12px; }
+  .ctrl output { text-align:right; color:var(--muted); }
+  select, input[type=range] { width:100%; }
+  select { min-height:40px; border-radius:8px; background:#2a2f3a; color:var(--ink); border:0; padding:0 8px; font-size:16px; }
+  #status { color:var(--muted); font-size:14px; margin-top:10px; min-height:1.5em; }
+  .hidden { display:none !important; }
+
+  /* Fallback camera overlay mode */
+  #cam { position:fixed; inset:0; background:#000; z-index:10; touch-action:none; overflow:hidden; }
+  #cam video { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  #overlay { position:absolute; left:50%; top:50%; width:60vw; transform-origin:center; user-select:none; -webkit-user-drag:none; pointer-events:none; }
+  #camBar { position:absolute; left:0; right:0; bottom:0; padding:12px 16px calc(12px + env(safe-area-inset-bottom)); background:linear-gradient(transparent, rgba(0,0,0,.7)); display:flex; gap:10px; align-items:center; }
+  #camBar input { flex:1; }
+  #camBar button { flex:0 0 auto; min-width:90px; }
+  #camHint { position:absolute; top:12px; left:0; right:0; text-align:center; color:#fff; font-size:14px; text-shadow:0 1px 3px #000; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Photo AR Viewer</h1>
+  <p class="sub">Take or upload a picture, then place it in your room with the phone camera.</p>
+
+  <div class="row">
+    <label class="btn">📷 Take photo
+      <input id="shoot" type="file" accept="image/*,.heic,.heif,.webp,.avif" capture="environment">
+    </label>
+    <label class="btn secondary">🖼 Upload image
+      <input id="upload" type="file" accept="image/*,.heic,.heif,.webp,.avif">
+    </label>
+  </div>
+
+  <div id="editor" class="card hidden">
+    <model-viewer id="mv"
+      ar ar-modes="webxr scene-viewer quick-look" ar-scale="auto" ar-placement="floor"
+      camera-controls touch-action="pan-y" shadow-intensity="1" exposure="1"
+      camera-orbit="0deg 80deg auto">
+      <button slot="ar-button" class="hidden"></button>
+    </model-viewer>
+
+    <div class="ctrl">
+      <span>Width</span>
+      <input id="width" type="range" min="0.1" max="3" step="0.05" value="0.6">
+      <output id="widthOut">0.60 m</output>
+    </div>
+    <div class="ctrl">
+      <span>Place on</span>
+      <select id="placement">
+        <option value="floor">Floor (standing)</option>
+        <option value="wall">Wall (like a poster)</option>
+      </select>
+      <span></span>
+    </div>
+
+    <div class="row" style="margin-top:16px">
+      <button id="arBtn" disabled>Open in AR</button>
+      <button id="camBtn" class="secondary">Camera overlay</button>
+    </div>
+  </div>
+  <div id="status">Loading…</div>
+</main>
+
+<!-- Fallback: simple camera + image overlay (works on any phone, no AR tracking) -->
+<div id="cam" class="hidden">
+  <video id="video" playsinline autoplay muted></video>
+  <img id="overlay" alt="">
+  <div id="camHint">Drag to move · pinch to zoom and rotate</div>
+  <div id="camBar">
+    <input id="opacity" type="range" min="0.2" max="1" step="0.05" value="1" aria-label="Opacity">
+    <button id="camClose" class="secondary">Close</button>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+
+const $ = id => document.getElementById(id);
+const mv = $('mv'), statusEl = $('status');
+let imgCanvas = null, imgIsPng = false, imgAspect = 1;
+
+function setStatus(t) { statusEl.textContent = t; }
+
+// 1) Read the photo, downscale it (big textures break mobile AR)
+async function loadImage(file) {
+  if (!file) return;
+  try { await loadImageInner(file); }
+  catch (err) { console.error(err); setStatus('Error: ' + (err?.message || err)); }
+}
+const readAsDataURL = blob => new Promise((res, rej) => {
+  const r = new FileReader();
+  r.onload = () => res(r.result);
+  r.onerror = () => rej(r.error);
+  r.readAsDataURL(blob);
+});
+const loadImgFromSrc = src => new Promise((res, rej) => {
+  const img = new Image();
+  img.onload = () => res(img);
+  img.onerror = () => rej(new Error('img decode failed'));
+  img.src = src;
+});
+const isHeic = f => /hei[cf]/i.test(f.type) || /\.hei[cf]$/i.test(f.name || '');
+
+let heic2anyLoaded = null;
+function loadHeic2any() {
+  heic2anyLoaded ??= new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
+    s.onload = () => res(window.heic2any);
+    s.onerror = () => rej(new Error('could not load HEIC converter'));
+    document.head.appendChild(s);
+  });
+  return heic2anyLoaded;
+}
+
+// Tries several ways to decode, because phones/browsers differ a lot
+async function decodeAny(file) {
+  const tried = [];
+  // a) createImageBitmap — no URL needed, handles EXIF rotation
+  try { return await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch (e) { tried.push('bitmap'); }
+  // b) data: URL into <img>
+  try { return await loadImgFromSrc(await readAsDataURL(file)); }
+  catch (e) { tried.push('dataurl'); }
+  // c) blob: URL into <img>
+  try { return await loadImgFromSrc(URL.createObjectURL(file)); }
+  catch (e) { tried.push('blob'); }
+  // d) HEIC/HEIF (iPhone) → convert to JPEG and retry
+  if (isHeic(file) || tried.length === 3) {
+    try {
+      setStatus('Converting HEIC photo…');
+      const heic2any = await loadHeic2any();
+      let out = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.9 });
+      if (Array.isArray(out)) out = out[0];
+      return await loadImgFromSrc(await readAsDataURL(out));
+    } catch (e) { tried.push('heic: ' + e.message); }
+  }
+  throw new Error(`cannot decode image (type="${file.type || 'unknown'}", name="${file.name}", size=${file.size} B; tried ${tried.join(', ')})`);
+}
+
+async function loadImageInner(file) {
+  setStatus('Processing image…');
+  const img = await decodeAny(file);
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  const MAX = 2048;
+  const scale = Math.min(1, MAX / Math.max(iw, ih));
+  const c = document.createElement('canvas');
+  c.width = Math.round(iw * scale);
+  c.height = Math.round(ih * scale);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  img.close?.();
+  imgCanvas = c;
+  imgIsPng = /png|webp|gif/i.test(file.type);   // formats that may have transparency
+  imgAspect = c.height / c.width;
+  $('overlay').src = c.toDataURL(imgIsPng ? 'image/png' : 'image/jpeg', 0.9);
+  $('editor').classList.remove('hidden');
+  await buildModel();
+}
+
+// 2) Turn the image into a flat 3D plane and export it as GLB
+async function buildModel() {
+  if (!imgCanvas) return;
+  const w = parseFloat($('width').value);
+  const h = w * imgAspect;
+  $('widthOut').textContent = w.toFixed(2) + ' m';
+
+  const tex = new THREE.CanvasTexture(imgCanvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.mimeType = imgIsPng ? 'image/png' : 'image/jpeg';
+
+  // Standard material + emissive map: looks bright like a photo, and also converts well to USDZ for iPhone
+  const mat = new THREE.MeshStandardMaterial({
+    map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.6,
+    roughness: 1, metalness: 0, side: THREE.DoubleSide,
+    transparent: imgIsPng, alphaTest: imgIsPng ? 0.05 : 0
+  });
+  const geo = new THREE.PlaneGeometry(w, h);
+  geo.translate(0, h / 2, 0);           // bottom edge sits on the floor
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'photo';
+  const scene = new THREE.Scene();
+  scene.add(mesh);
+
+  const glb = await new GLTFExporter().parseAsync(scene, { binary: true });
+  // data: URL instead of blob: — works even where blob URLs are blocked
+  mv.src = await readAsDataURL(new Blob([glb], { type: 'model/gltf-binary' }));
+  geo.dispose(); mat.dispose(); tex.dispose();
+}
+
+mv.addEventListener('load', () => {
+  $('arBtn').disabled = !mv.canActivateAR;
+  setStatus(mv.canActivateAR
+    ? 'Ready. Tap "Open in AR" and point the phone at the floor or a wall.'
+    : 'AR is not available here (needs Android with ARCore in Chrome, or iPhone in Safari). Use "Camera overlay" instead.');
+});
+mv.addEventListener('ar-status', e => {
+  if (e.detail.status === 'failed') setStatus('AR failed to start. Try "Camera overlay".');
+});
+
+$('shoot').addEventListener('change', e => { loadImage(e.target.files[0]); e.target.value = ''; });
+$('upload').addEventListener('change', e => { loadImage(e.target.files[0]); e.target.value = ''; });
+setStatus('Ready — take or upload a photo.');
+
+let t;
+$('width').addEventListener('input', () => {
+  $('widthOut').textContent = parseFloat($('width').value).toFixed(2) + ' m';
+  clearTimeout(t); t = setTimeout(buildModel, 250);
+});
+$('placement').addEventListener('change', e => mv.setAttribute('ar-placement', e.target.value));
+$('arBtn').addEventListener('click', () => mv.activateAR());
+
+// 3) Fallback camera mode: live camera with the image on top
+const ov = $('overlay');
+let stream = null, pos = { x: 0, y: 0, s: 1, r: 0 };
+const pointers = new Map();
+let start = null;
+
+function applyTransform() {
+  ov.style.transform = `translate(-50%,-50%) translate(${pos.x}px,${pos.y}px) rotate(${pos.r}rad) scale(${pos.s})`;
+}
+
+$('camBtn').addEventListener('click', async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    $('video').srcObject = stream;
+    pos = { x: 0, y: 0, s: 1, r: 0 }; applyTransform();
+    $('cam').classList.remove('hidden');
+  } catch (err) {
+    setStatus('Could not open the camera: ' + err.message + ' (the site must be opened over HTTPS).');
+  }
+});
+$('camClose').addEventListener('click', () => {
+  stream?.getTracks().forEach(tr => tr.stop());
+  $('cam').classList.add('hidden');
+});
+$('opacity').addEventListener('input', e => ov.style.opacity = e.target.value);
+
+const cam = $('cam');
+function snapshot() {
+  const pts = [...pointers.values()];
+  start = { pos: { ...pos }, pts: pts.map(p => ({ ...p })) };
+}
+cam.addEventListener('pointerdown', e => {
+  if (e.target.closest('#camBar')) return;
+  cam.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  snapshot();
+});
+cam.addEventListener('pointermove', e => {
+  if (!pointers.has(e.pointerId) || !start) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  const now = [...pointers.values()];
+  if (now.length === 1 && start.pts.length === 1) {
+    pos.x = start.pos.x + now[0].x - start.pts[0].x;
+    pos.y = start.pos.y + now[0].y - start.pts[0].y;
+  } else if (now.length >= 2 && start.pts.length >= 2) {
+    const [a0, b0] = start.pts, [a1, b1] = now;
+    const d0 = Math.hypot(b0.x - a0.x, b0.y - a0.y), d1 = Math.hypot(b1.x - a1.x, b1.y - a1.y);
+    const ang0 = Math.atan2(b0.y - a0.y, b0.x - a0.x), ang1 = Math.atan2(b1.y - a1.y, b1.x - a1.x);
+    pos.s = Math.max(0.1, Math.min(8, start.pos.s * d1 / d0));
+    pos.r = start.pos.r + ang1 - ang0;
+    pos.x = start.pos.x + (a1.x + b1.x) / 2 - (a0.x + b0.x) / 2;
+    pos.y = start.pos.y + (a1.y + b1.y) / 2 - (a0.y + b0.y) / 2;
+  }
+  applyTransform();
+});
+const up = e => { pointers.delete(e.pointerId); snapshot(); };
+cam.addEventListener('pointerup', up);
+cam.addEventListener('pointercancel', up);
+</script>
+</body>
+</html>
